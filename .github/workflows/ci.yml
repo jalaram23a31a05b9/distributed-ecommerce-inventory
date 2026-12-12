@@ -1,0 +1,53 @@
+name: Test Aisle
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test the React storefront and warehouse dashboard
+        working-directory: frontend
+        run: |
+          npm ci --no-audit
+          npm test
+      - name: Build and start all five services
+        run: |
+          cp .env.example .env
+          docker compose build web
+          docker compose up --no-build --wait --wait-timeout 180
+          curl -fsS http://127.0.0.1:8000/ | grep 'Aisle'
+          curl -fsS http://127.0.0.1:8000/catalog.jpg | cmp frontend/public/catalog.jpg -
+      - name: Check schema and transactional tests
+        run: |
+          docker compose exec -T web python manage.py makemigrations --check --dry-run
+          docker compose exec -T -e REDIS_URL=redis://redis:6379/2 web python manage.py test store.tests -v 2
+      - name: Race two HTTP buyers and verify the Celery receipt
+        run: |
+          export DEMO_PASSWORD=$(sed -n 's/^DEMO_PASSWORD=//p' .env)
+          python3 scripts/check_demo.py
+      - name: Show service logs on failure
+        if: failure() && hashFiles('.env') != ''
+        run: docker compose logs --tail 80 --no-color
+      - name: Stop the CI stack
+        if: always() && hashFiles('.env') != ''
+        run: docker compose down
