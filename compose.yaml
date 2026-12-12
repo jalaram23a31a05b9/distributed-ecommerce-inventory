@@ -1,0 +1,73 @@
+x-app: &app
+  build: .
+  image: aisle-store:local
+  environment:
+    PGHOST: db
+    PGDATABASE: aisle
+    PGUSER: aisle
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
+    DEMO_PASSWORD: ${DEMO_PASSWORD:?Set DEMO_PASSWORD in .env}
+    HOLD_MINUTES: ${HOLD_MINUTES:-15}
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aisle
+      POSTGRES_DB: aisle
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aisle", "-d", "aisle"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health',timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+
+  worker:
+    <<: *app
+    depends_on:
+      web:
+        condition: service_healthy
+    command: ["celery", "-A", "config", "worker", "--concurrency=2", "--loglevel=INFO"]
+
+  beat:
+    <<: *app
+    depends_on:
+      web:
+        condition: service_healthy
+    command: ["celery", "-A", "config", "beat", "--schedule=/tmp/aisle-schedule", "--loglevel=INFO"]
+
+volumes:
+  pgdata:
+  redisdata:
